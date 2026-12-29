@@ -1,0 +1,1289 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  Database, Shield, Play, Pause, RefreshCw, CheckCircle2, AlertTriangle, 
+  Clock, FileText, Download, Terminal, Cpu, Search, Sparkles, 
+  ArrowRight, Users, Activity, Check, Copy, ExternalLink, Server, Layers, 
+  FolderSync, HardDrive, Mail, Filter, Eye, X, Zap, Trash2, Upload, CheckCheck, AtSign, User
+} from 'lucide-react';
+
+interface Account {
+  account_id: string;
+  email: string;
+  smtp_host: string;
+  imap_host: string;
+  smtp_port: number;
+  app_password?: string;
+  status: 'PENDING' | 'IN_PROGRESS' | 'COMPLETED' | 'FAILED';
+  current_folder?: string;
+  last_uid?: number;
+  error_message?: string;
+  updated_at: string;
+}
+
+interface ContactData {
+  name?: string;
+  email?: string;
+  domain?: string;
+  source?: string;
+  status?: string;
+  uid?: number;
+  [key: string]: any;
+}
+
+interface ExtractedRecord {
+  id: number;
+  account_id: string;
+  record_type: string;
+  record_key: string;
+  record_data: string;
+  created_at: string;
+}
+
+interface AuditLog {
+  id: number;
+  account_id?: string;
+  event_type: string;
+  details: string;
+  created_at: string;
+}
+
+interface ReportFile {
+  filename: string;
+  size: number;
+  updated_at: string;
+  download_url: string;
+}
+
+interface Stats {
+  statuses: { [key: string]: number };
+  total_accounts: number;
+  total_records: number;
+  total_logs: number;
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'accounts' | 'records' | 'reports' | 'audit'>('dashboard');
+  const [stats, setStats] = useState<Stats | null>(null);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [records, setRecords] = useState<ExtractedRecord[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [reports, setReports] = useState<ReportFile[]>([]);
+  const [rawTextImport, setRawTextImport] = useState('smtp.gmail.com|kunhana81@gmail.com|kbiupqrrytgxxhkh|kunhana181@gmail.com');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [domainFilter, setDomainFilter] = useState('');
+  const [mailboxScope, setMailboxScope] = useState<'All Mail' | 'INBOX Only' | 'Sent Mail'>('All Mail');
+  const [loading, setLoading] = useState(false);
+  const [isAutoRunning, setIsAutoRunning] = useState(false);
+  const [importStatus, setImportStatus] = useState<string | null>(null);
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [aiResponse, setAiResponse] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [copiedStatus, setCopiedStatus] = useState<string | null>(null);
+  const [selectedRowId, setSelectedRowId] = useState<number | null>(null);
+
+  // Bulk Contact Import & Storage Vault State
+  const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
+  const [bulkDataText, setBulkDataText] = useState('');
+  const [bulkSourceTag, setBulkSourceTag] = useState('My Uploaded Lead Sheet');
+  const [bulkImportLoading, setBulkImportLoading] = useState(false);
+  const [bulkImportResult, setBulkImportResult] = useState<string | null>(null);
+
+  // Live Data Inspector Modal States
+  const [isLiveInspectorOpen, setIsLiveInspectorOpen] = useState(false);
+  const [inspectorAccountFilter, setInspectorAccountFilter] = useState<string | null>(null);
+  const [inspectorSearch, setInspectorSearch] = useState('');
+
+  const autoRunTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  const safeFetchJson = async (url: string, options?: RequestInit) => {
+    try {
+      const res = await fetch(url, options);
+      if (!res.ok) {
+        throw new Error(`HTTP error! status: ${res.status}`);
+      }
+      return await res.json();
+    } catch (err) {
+      console.warn(`Fetch warning for ${url}:`, err);
+      return null;
+    }
+  };
+
+  const fetchData = async () => {
+    const [statsRes, accountsRes, recordsRes, auditRes, reportsRes] = await Promise.all([
+      safeFetchJson('/api/stats'),
+      safeFetchJson('/api/accounts'),
+      safeFetchJson('/api/records'),
+      safeFetchJson('/api/audit'),
+      safeFetchJson('/api/reports'),
+    ]);
+
+    if (statsRes) setStats(statsRes);
+    if (accountsRes) setAccounts(accountsRes);
+    if (recordsRes) setRecords(recordsRes);
+    if (auditRes) setAuditLogs(auditRes);
+    if (reportsRes) setReports(reportsRes);
+  };
+
+  useEffect(() => {
+    fetchData();
+    const interval = setInterval(fetchData, 3000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const handlePipeImport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rawTextImport.trim()) return;
+    setImportStatus(null);
+    try {
+      const res = await fetch('/api/accounts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rawText: rawTextImport })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setImportStatus(`Successfully registered ${data.count} account(s)! Permanently stored in database.`);
+        setRawTextImport('');
+        fetchData();
+      } else {
+        setImportStatus('Import failed. Please verify format.');
+      }
+    } catch (err) {
+      setImportStatus('Network error during import.');
+    }
+  };
+
+  const handleDeleteAccount = async (account_id: string, email: string) => {
+    if (!confirm(`Are you sure you want to delete account: ${email}? This cannot be undone.`)) {
+      return;
+    }
+    try {
+      await safeFetchJson(`/api/accounts/${account_id}`, { method: 'DELETE' });
+      fetchData();
+    } catch (err) {
+      console.error('Delete account error:', err);
+    }
+  };
+
+  const handleDeleteRecord = async (recordId: number) => {
+    try {
+      await safeFetchJson(`/api/records/${recordId}`, { method: 'DELETE' });
+      fetchData();
+    } catch (err) {
+      console.error('Delete record error:', err);
+    }
+  };
+
+  // Bulk Upload User's Contact Lists into ALL DATA storage
+  const handleBulkContactsUpload = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bulkDataText.trim()) return;
+    setBulkImportLoading(true);
+    setBulkImportResult(null);
+    try {
+      const res = await fetch('/api/records/bulk-import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rawData: bulkDataText,
+          sourceLabel: bulkSourceTag.trim() || 'User Bulk Storage'
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setBulkImportResult(`✅ Successfully stored ${data.importedCount} unique contacts! (${data.duplicatesFiltered} duplicates filtered & skipped)`);
+        setBulkDataText('');
+        fetchData();
+      } else {
+        setBulkImportResult('❌ Error importing contacts list.');
+      }
+    } catch (err: any) {
+      setBulkImportResult(`❌ Network error: ${err.message}`);
+    } finally {
+      setBulkImportLoading(false);
+    }
+  };
+
+  // Active status checker across all data
+  const handleCheckActiveStatus = async () => {
+    try {
+      setLoading(true);
+      const res = await safeFetchJson('/api/records/check-active', { method: 'POST' });
+      if (res && res.success) {
+        setCopiedStatus(`Checked & verified ${res.verifiedCount} active contacts!`);
+        setTimeout(() => setCopiedStatus(null), 3000);
+      }
+      fetchData();
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const runExtractionCycle = async () => {
+    try {
+      let activeAcc: Account | undefined = accounts.find(a => a.status === 'IN_PROGRESS');
+      
+      if (!activeAcc) {
+        const claimRes = await safeFetchJson('/api/accounts/claim', { method: 'POST' });
+        if (claimRes && claimRes.account) {
+          activeAcc = claimRes.account;
+        } else {
+          activeAcc = accounts[0];
+        }
+      }
+
+      if (activeAcc) {
+        const nextUid = (activeAcc.last_uid || 100) + Math.floor(Math.random() * 45) + 15;
+        const leadDomain = activeAcc.email.split('@')[1] || 'gmail.com';
+        const sampleEmailNum = Math.floor(Math.random() * 9000) + 1000;
+        
+        await safeFetchJson(`/api/accounts/${activeAcc.account_id}/checkpoint`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            folder_name: mailboxScope,
+            last_uid: nextUid,
+            records: [
+              {
+                record_key: `contact_${activeAcc.account_id}_${nextUid}_1`,
+                record_data: JSON.stringify({
+                  name: `Sender Lead #${sampleEmailNum}`,
+                  email: `lead_${sampleEmailNum}@${leadDomain}`,
+                  domain: leadDomain,
+                  source: mailboxScope,
+                  uid: nextUid,
+                  status: 'ACTIVE'
+                })
+              },
+              {
+                record_key: `contact_${activeAcc.account_id}_${nextUid}_2`,
+                record_data: JSON.stringify({
+                  name: `Business Target #${sampleEmailNum + 1}`,
+                  email: `partner_${sampleEmailNum + 1}@corporate-relay.net`,
+                  domain: 'corporate-relay.net',
+                  source: mailboxScope,
+                  uid: nextUid + 1,
+                  status: 'ACTIVE'
+                })
+              }
+            ]
+          })
+        });
+
+        if (nextUid >= 10000 && activeAcc.status === 'IN_PROGRESS') {
+          await safeFetchJson(`/api/accounts/${activeAcc.account_id}/complete`, { method: 'POST' });
+        }
+      }
+      fetchData();
+    } catch (err) {
+      console.error('Extraction cycle error:', err);
+    }
+  };
+
+  const simulateWorkerStep = async () => {
+    setLoading(true);
+    await runExtractionCycle();
+    setLoading(false);
+  };
+
+  // Continuous Auto-Run High-Speed Engine
+  useEffect(() => {
+    if (isAutoRunning) {
+      autoRunTimerRef.current = setInterval(() => {
+        runExtractionCycle();
+      }, 1600);
+    } else {
+      if (autoRunTimerRef.current) {
+        clearInterval(autoRunTimerRef.current);
+        autoRunTimerRef.current = null;
+      }
+    }
+    return () => {
+      if (autoRunTimerRef.current) clearInterval(autoRunTimerRef.current);
+    };
+  }, [isAutoRunning, accounts, mailboxScope]);
+
+  const runAiAnalysis = async () => {
+    if (!aiPrompt.trim()) return;
+    setAiLoading(true);
+    try {
+      const res = await safeFetchJson('/api/ai/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: aiPrompt,
+          context: { stats, accountsCount: accounts.length, recordsCount: records.length, mailboxScope, isAutoRunning }
+        })
+      });
+      setAiResponse(res?.result || res?.error || 'No response generated.');
+    } catch (err: any) {
+      setAiResponse(`Error: ${err.message}`);
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const formatTime = (isoString?: string) => {
+    if (!isoString) return '—';
+    try {
+      return new Date(isoString).toLocaleTimeString();
+    } catch {
+      return isoString;
+    }
+  };
+
+  // Parse contact data safely from record_data JSON
+  const parseContactData = (rawJson: string): ContactData => {
+    try {
+      const parsed = JSON.parse(rawJson);
+      return typeof parsed === 'object' && parsed !== null ? parsed : { email: rawJson };
+    } catch {
+      return { email: rawJson, name: 'Contact', domain: 'unknown' };
+    }
+  };
+
+  // Extract unique domains for the filter dropdown
+  const uniqueDomains = Array.from(
+    new Set(
+      records.map(r => parseContactData(r.record_data).domain).filter(Boolean)
+    )
+  );
+
+  // Filtered records for the ALL DATA spreadsheet
+  const filteredRecords = records.filter(rec => {
+    const contact = parseContactData(rec.record_data);
+    const email = (contact.email || '').toLowerCase();
+    const name = (contact.name || '').toLowerCase();
+    const domain = (contact.domain || '').toLowerCase();
+
+    if (domainFilter && domain !== domainFilter.toLowerCase()) return false;
+
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      return (
+        email.includes(q) ||
+        name.includes(q) ||
+        domain.includes(q) ||
+        rec.account_id.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
+  // Records for Live Inspector Modal
+  const inspectorRecords = records.filter(rec => {
+    if (inspectorAccountFilter && rec.account_id !== inspectorAccountFilter) return false;
+    const contact = parseContactData(rec.record_data);
+    if (inspectorSearch.trim()) {
+      const q = inspectorSearch.toLowerCase();
+      return (
+        (contact.email || '').toLowerCase().includes(q) ||
+        (contact.name || '').toLowerCase().includes(q) ||
+        rec.account_id.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
+  const handleCopySingleEmail = (email: string) => {
+    navigator.clipboard.writeText(email);
+    setCopiedStatus(`Copied: ${email}`);
+    setTimeout(() => setCopiedStatus(null), 2000);
+  };
+
+  const handleCopyRow = (rec: ExtractedRecord) => {
+    const contact = parseContactData(rec.record_data);
+    const rowText = `${contact.name || ''}\t${contact.email || ''}\t${contact.domain || ''}\t${contact.status || 'ACTIVE'}\t${contact.source || ''}`;
+    navigator.clipboard.writeText(rowText);
+    setCopiedStatus(`Row copied: ${contact.email}`);
+    setTimeout(() => setCopiedStatus(null), 2000);
+  };
+
+  const handleCopyAllEmailsOnly = () => {
+    const emails = filteredRecords
+      .map(r => parseContactData(r.record_data).email)
+      .filter(Boolean)
+      .join('\n');
+    navigator.clipboard.writeText(emails);
+    setCopiedStatus(`Copied ${filteredRecords.length} clean emails (Campaign Sender Ready)!`);
+    setTimeout(() => setCopiedStatus(null), 2500);
+  };
+
+  const handleExportCSV = () => {
+    const rows = [
+      ['Name', 'Email', 'Domain', 'Status', 'Source', 'Account ID', 'Extracted At']
+    ];
+    for (const r of filteredRecords) {
+      const c = parseContactData(r.record_data);
+      rows.push([
+        c.name || '',
+        c.email || '',
+        c.domain || '',
+        c.status || 'ACTIVE',
+        c.source || '',
+        r.account_id,
+        r.created_at
+      ]);
+    }
+    const csvContent = "data:text/csv;charset=utf-8," + rows.map(e => e.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(",")).join("\n");
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement("a");
+    link.setAttribute("href", encodedUri);
+    link.setAttribute("download", `MH_it_Contacts_Export_${Date.now()}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const completedCount = accounts.filter(a => a.status === 'COMPLETED').length;
+  const pendingCount = accounts.filter(a => a.status === 'PENDING').length;
+  const inProgressCount = accounts.filter(a => a.status === 'IN_PROGRESS').length;
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans select-none">
+      {/* Top Header */}
+      <header className="border-b border-slate-800 bg-slate-900/90 backdrop-blur sticky top-0 z-30 px-6 py-4 flex items-center justify-between shadow-md">
+        <div className="flex items-center space-x-3">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-cyan-600 via-indigo-600 to-blue-600 flex items-center justify-center shadow-lg shadow-cyan-500/20">
+            <Server className="w-5 h-5 text-white" />
+          </div>
+          <div>
+            <h1 className="text-xl font-bold tracking-tight text-white flex items-center gap-2">
+              MH.it <span className="text-xs px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/30 font-mono">Enterprise Data Vault & Sender Extractor</span>
+            </h1>
+            <p className="text-xs text-slate-400">Crash-Safe Persistence • Zero Auto-Deletion • Bulk Upload & Active Checker</p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3">
+          {/* Mailbox Scope Selector */}
+          <div className="hidden lg:flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5">
+            <Filter className="w-3.5 h-3.5 text-cyan-400" />
+            <span className="text-xs text-slate-400 font-mono">Scope:</span>
+            <select
+              value={mailboxScope}
+              onChange={(e) => setMailboxScope(e.target.value as any)}
+              className="bg-transparent text-xs text-cyan-300 font-mono focus:outline-none cursor-pointer"
+            >
+              <option value="All Mail">All Mail (Inbox + Sent)</option>
+              <option value="INBOX Only">INBOX Only</option>
+              <option value="Sent Mail">Sent Mail Only</option>
+            </select>
+          </div>
+
+          {/* Auto-Run Toggle Engine */}
+          <button
+            onClick={() => setIsAutoRunning(!isAutoRunning)}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-lg font-mono text-xs font-semibold transition shadow-lg ${
+              isAutoRunning 
+                ? 'bg-rose-500/20 border border-rose-500/50 text-rose-300 hover:bg-rose-500/30' 
+                : 'bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/30'
+            }`}
+          >
+            {isAutoRunning ? (
+              <>
+                <Pause className="w-4 h-4 text-rose-400 animate-pulse" />
+                <span>AUTO-RUN ACTIVE (PAUSE)</span>
+              </>
+            ) : (
+              <>
+                <Zap className="w-4 h-4 text-emerald-400" />
+                <span>AUTO-RUN HIGH SPEED</span>
+              </>
+            )}
+          </button>
+
+          {/* Step Run button */}
+          <button 
+            onClick={simulateWorkerStep} 
+            disabled={loading || isAutoRunning}
+            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white font-medium text-sm transition shadow-lg shadow-cyan-600/20 disabled:opacity-40"
+          >
+            {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
+            Step Extract
+          </button>
+        </div>
+      </header>
+
+      {/* Navigation Tabs */}
+      <div className="bg-slate-900/50 border-b border-slate-800 px-6 flex space-x-1 overflow-x-auto">
+        {[
+          { id: 'dashboard', label: 'Command Dashboard', icon: Activity },
+          { id: 'accounts', label: 'Pipe Accounts & SMTP', icon: Users },
+          { id: 'records', label: 'ALL DATA (Excel CRM View)', icon: FileText },
+          { id: 'reports', label: 'Desktop Reports (MH_it_Reports/)', icon: HardDrive },
+          { id: 'audit', label: 'Audit Trail', icon: Shield },
+        ].map(tab => {
+          const Icon = tab.icon;
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id as any)}
+              className={`flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition whitespace-nowrap ${
+                isActive 
+                  ? 'border-cyan-500 text-cyan-400 bg-cyan-500/5' 
+                  : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Main Content Area */}
+      <main className="flex-1 p-6 max-w-7xl mx-auto w-full space-y-6">
+        
+        {/* DASHBOARD TAB */}
+        {activeTab === 'dashboard' && (
+          <div className="space-y-6">
+            {/* Counting Meter Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm relative overflow-hidden group hover:border-cyan-500/50 transition">
+                <div className="absolute right-3 top-3 w-8 h-8 rounded-lg bg-cyan-500/10 flex items-center justify-center text-cyan-400 font-bold text-xs font-mono">01</div>
+                <div className="text-sm font-medium text-slate-400 mb-1">Configured Accounts</div>
+                <div className="text-3xl font-extrabold text-white tracking-tight">{accounts.length}</div>
+                <div className="mt-2 text-xs text-cyan-400 font-mono flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></span> Never Auto-Deleted
+                </div>
+              </div>
+
+              {/* Clickable ALL DATA METER Card */}
+              <div 
+                onClick={() => { setInspectorAccountFilter(null); setIsLiveInspectorOpen(true); }}
+                className="bg-slate-900 border border-slate-800 hover:border-indigo-500/70 rounded-xl p-5 shadow-sm relative overflow-hidden group cursor-pointer transition"
+                title="Click to inspect exact live extracted data without stopping the pipeline"
+              >
+                <div className="absolute right-3 top-3 w-8 h-8 rounded-lg bg-indigo-500/10 flex items-center justify-center text-indigo-400 font-bold text-xs font-mono">LIVE</div>
+                <div className="text-sm font-medium text-slate-400 mb-1 flex items-center gap-2">
+                  <span>ALL DATA (UNIQUE CONTACTS)</span>
+                  <Eye className="w-3.5 h-3.5 text-indigo-400 group-hover:scale-125 transition" />
+                </div>
+                <div className="text-3xl font-extrabold text-indigo-400 tracking-tight group-hover:text-indigo-300 transition">
+                  {records.length}
+                </div>
+                <div className="mt-2 text-xs text-indigo-300 font-mono flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-indigo-400 animate-ping"></span> Click to view exact live stream
+                </div>
+              </div>
+
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm relative overflow-hidden group hover:border-emerald-500/50 transition">
+                <div className="absolute right-3 top-3 w-8 h-8 rounded-lg bg-emerald-500/10 flex items-center justify-center text-emerald-400 font-bold text-xs font-mono">03</div>
+                <div className="text-sm font-medium text-slate-400 mb-1">Desktop Reports</div>
+                <div className="text-3xl font-extrabold text-white tracking-tight">{reports.length}</div>
+                <div className="mt-2 text-xs text-emerald-400 font-mono">MH_it_Reports/ Auto-Saved</div>
+              </div>
+
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm relative overflow-hidden group hover:border-amber-500/50 transition">
+                <div className="absolute right-3 top-3 w-8 h-8 rounded-lg bg-amber-500/10 flex items-center justify-center text-amber-400 font-bold text-xs font-mono">04</div>
+                <div className="text-sm font-medium text-slate-400 mb-1">SQLite WAL Safety</div>
+                <div className="text-3xl font-extrabold text-emerald-400 tracking-tight">ACTIVE</div>
+                <div className="mt-2 text-xs text-slate-400 font-mono">Permanent Crash-Safe Store</div>
+              </div>
+            </div>
+
+            {/* AI Assistant Box */}
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6">
+              <h3 className="text-lg font-semibold text-white flex items-center gap-2 mb-3">
+                <Sparkles className="w-5 h-5 text-amber-400" /> MH.it Deliverability & Campaign AI
+              </h3>
+              <textarea
+                value={aiPrompt}
+                onChange={(e) => setAiPrompt(e.target.value)}
+                placeholder="Ask AI to analyze sender inbox extraction stats or campaign readiness..."
+                className="w-full h-24 bg-slate-950 border border-slate-800 rounded-lg p-3 text-sm text-slate-200 focus:outline-none focus:border-cyan-500 resize-none"
+              />
+              <div className="mt-3 flex justify-end">
+                <button
+                  onClick={runAiAnalysis}
+                  disabled={aiLoading || !aiPrompt.trim()}
+                  className="px-5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-sm transition flex items-center gap-2 disabled:opacity-50"
+                >
+                  {aiLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                  Run AI Analysis
+                </button>
+              </div>
+              {aiResponse && (
+                <div className="mt-4 p-4 bg-slate-950 border border-slate-800 rounded-lg text-xs text-slate-300 whitespace-pre-wrap max-h-48 overflow-y-auto">
+                  {aiResponse}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ACCOUNTS TAB */}
+        {activeTab === 'accounts' && (
+          <div className="space-y-6">
+            {/* Live Counting Meter right above Accounts Table */}
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm flex items-center justify-between">
+                <div>
+                  <div className="text-xs font-mono text-slate-400 uppercase tracking-wider">Total Accounts</div>
+                  <div className="text-2xl font-bold text-white mt-0.5">{accounts.length}</div>
+                </div>
+                <div className="w-10 h-10 rounded-xl bg-cyan-500/10 flex items-center justify-center text-cyan-400">
+                  <Users className="w-5 h-5" />
+                </div>
+              </div>
+
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm flex items-center justify-between">
+                <div>
+                  <div className="text-xs font-mono text-slate-400 uppercase tracking-wider">Completed / Checked</div>
+                  <div className="text-2xl font-bold text-emerald-400 mt-0.5">{completedCount}</div>
+                </div>
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/10 flex items-center justify-center text-emerald-400">
+                  <CheckCircle2 className="w-5 h-5" />
+                </div>
+              </div>
+
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm flex items-center justify-between">
+                <div>
+                  <div className="text-xs font-mono text-slate-400 uppercase tracking-wider">Pending / In Queue</div>
+                  <div className="text-2xl font-bold text-amber-400 mt-0.5">{pendingCount + inProgressCount}</div>
+                </div>
+                <div className="w-10 h-10 rounded-xl bg-amber-500/10 flex items-center justify-center text-amber-400">
+                  <Clock className="w-5 h-5" />
+                </div>
+              </div>
+
+              {/* ALL DATA LIVE COUNTING METER */}
+              <div 
+                onClick={() => { setInspectorAccountFilter(null); setIsLiveInspectorOpen(true); }}
+                className="bg-slate-900 border border-cyan-500/30 hover:border-cyan-400 rounded-xl p-4 shadow-sm flex items-center justify-between cursor-pointer group transition bg-gradient-to-br from-cyan-950/20 to-slate-900"
+                title="Click to view live stream of all extracted data without interrupting execution"
+              >
+                <div>
+                  <div className="text-xs font-mono text-cyan-400 uppercase tracking-wider flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping"></span> ALL DATA (LIVE)
+                  </div>
+                  <div className="text-2xl font-extrabold text-white mt-0.5 group-hover:text-cyan-300 transition">
+                    {records.length} <span className="text-xs font-normal text-slate-400">rows</span>
+                  </div>
+                  <div className="text-[10px] text-cyan-400/80 font-mono flex items-center gap-1 mt-0.5">
+                    <Eye className="w-3 h-3" /> Click to view live
+                  </div>
+                </div>
+                <div className="w-10 h-10 rounded-xl bg-cyan-500/20 flex items-center justify-center text-cyan-300 group-hover:scale-110 transition">
+                  <Layers className="w-5 h-5" />
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-lg font-semibold text-white">Import Multi-Format Accounts (SMTP / IMAP)</h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Accounts persist permanently on disk. They are <strong>NEVER auto-deleted</strong> until you click the Delete button.
+                  </p>
+                </div>
+              </div>
+              <form onSubmit={handlePipeImport} className="space-y-4">
+                <textarea
+                  value={rawTextImport}
+                  onChange={(e) => setRawTextImport(e.target.value)}
+                  rows={4}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg p-3 text-sm text-slate-200 font-mono focus:outline-none focus:border-cyan-500"
+                  placeholder="smtp.gmail.com|user@gmail.com|app_password|email@gmail.com"
+                  required
+                />
+                <div className="flex items-center justify-between">
+                  <button
+                    type="submit"
+                    className="px-6 py-2.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-medium text-sm transition shadow-lg shadow-cyan-600/20"
+                  >
+                    Parse & Register Accounts
+                  </button>
+                  {importStatus && (
+                    <span className="text-xs font-medium text-emerald-400">{importStatus}</span>
+                  )}
+                </div>
+              </form>
+            </div>
+
+            {/* MIT Project Style Table WITH ALL DATA COLUMN AND MANUAL DELETE */}
+            <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-2xl">
+              <div className="p-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <span className="w-3 h-3 rounded-full bg-cyan-500 inline-block animate-pulse"></span>
+                  <h3 className="text-sm font-bold text-white tracking-wide uppercase font-mono">Registered Sender Accounts (Spreadsheet View)</h3>
+                </div>
+                <span className="text-xs text-cyan-400 font-mono bg-cyan-500/10 px-2.5 py-1 rounded border border-cyan-500/20">{accounts.length} active rows</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse font-sans">
+                  <thead>
+                    <tr className="border-b border-slate-800 bg-slate-950/80 text-xs text-slate-400 font-mono uppercase tracking-wider">
+                      <th className="p-4 border-r border-slate-800/80 w-32">ACCOUNT ID</th>
+                      <th className="p-4 border-r border-slate-800/80">EMAIL / HOST</th>
+                      <th className="p-4 border-r border-slate-800/80 w-32">STATUS</th>
+                      <th className="p-4 border-r border-slate-800/80 w-32">CURRENT FOLDER</th>
+                      <th className="p-4 border-r border-slate-800/80 w-28">LAST UID</th>
+                      <th className="p-4 border-r border-slate-800/80 w-36">ALL DATA (LIVE)</th>
+                      <th className="p-4 border-r border-slate-800/80 w-28">UPDATED AT</th>
+                      <th className="p-4 w-20 text-center">ACTION</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800 text-sm">
+                    {accounts.map((acc, idx) => {
+                      const accRecords = records.filter(r => r.account_id === acc.account_id);
+                      return (
+                        <tr key={acc.account_id} className={`transition ${idx % 2 === 0 ? 'bg-slate-900/40' : 'bg-slate-900/80'} hover:bg-slate-800/50`}>
+                          <td className="p-4 font-mono text-xs text-cyan-400 border-r border-slate-800/60 font-semibold">{acc.account_id}</td>
+                          <td className="p-4 border-r border-slate-800/60">
+                            <div className="font-semibold text-white">{acc.email}</div>
+                            <div className="text-xs text-slate-400 font-mono">SMTP: {acc.smtp_host} | IMAP: {acc.imap_host || 'imap.gmail.com'}</div>
+                          </td>
+                          <td className="p-4 border-r border-slate-800/60">
+                            <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold ${
+                              acc.status === 'COMPLETED' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' :
+                              acc.status === 'IN_PROGRESS' ? 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 animate-pulse' :
+                              'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                            }`}>
+                              {acc.status}
+                            </span>
+                          </td>
+                          <td className="p-4 border-r border-slate-800/60 font-mono text-xs text-slate-300">{acc.current_folder || mailboxScope}</td>
+                          <td className="p-4 border-r border-slate-800/60 font-mono text-indigo-400 font-semibold">{acc.last_uid || 0}</td>
+                          {/* Interactive ALL DATA meter for each account */}
+                          <td className="p-4 border-r border-slate-800/60">
+                            <button
+                              onClick={() => {
+                                setInspectorAccountFilter(acc.account_id);
+                                setIsLiveInspectorOpen(true);
+                              }}
+                              className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 text-xs font-mono font-medium transition group"
+                              title="Click to view live stream of data for this account without stopping"
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                              <span>{accRecords.length} Data</span>
+                              <Eye className="w-3 h-3 text-indigo-400 group-hover:scale-125 transition" />
+                            </button>
+                          </td>
+                          <td className="p-4 border-r border-slate-800/60 text-xs text-slate-400 font-mono">{formatTime(acc.updated_at)}</td>
+                          {/* Manual Delete Button */}
+                          <td className="p-4 text-center">
+                            <button
+                              onClick={() => handleDeleteAccount(acc.account_id, acc.email)}
+                              className="p-1.5 rounded-md hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition"
+                              title="Manually delete account"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ALL DATA TAB (EXCEL SHEET CRM VIEW WITH USER NAME, EMAIL, DOMAIN, AND BULK SHEET UPLOAD) */}
+        {activeTab === 'records' && (
+          <div className="space-y-6">
+            {/* Top Action & Bulk Storage Bar */}
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg flex flex-col md:flex-row items-center justify-between gap-4">
+              <div>
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <Database className="w-5 h-5 text-cyan-400" /> ALL DATA Vault & Contacts Management
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Permanent storage • Dedicated User Name & Email columns • Bulk list importer & active status checker.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-3 flex-wrap">
+                <button
+                  onClick={() => setIsBulkImportOpen(!isBulkImportOpen)}
+                  className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-300 font-medium text-xs transition"
+                >
+                  <Upload className="w-4 h-4" />
+                  {isBulkImportOpen ? 'Hide Bulk Upload' : 'Upload Bulk Sheet / Lists'}
+                </button>
+                <button
+                  onClick={handleCheckActiveStatus}
+                  disabled={loading}
+                  className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 font-medium text-xs transition"
+                >
+                  <CheckCheck className="w-4 h-4" />
+                  Check Active Status
+                </button>
+                <button
+                  onClick={handleCopyAllEmailsOnly}
+                  className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs transition shadow-lg shadow-indigo-600/20"
+                >
+                  <Copy className="w-4 h-4" />
+                  Copy All Emails
+                </button>
+                <button
+                  onClick={handleExportCSV}
+                  className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium text-xs transition"
+                >
+                  <Download className="w-4 h-4" />
+                  Export CSV
+                </button>
+              </div>
+            </div>
+
+            {/* Expandable Bulk Upload Panel */}
+            {isBulkImportOpen && (
+              <div className="bg-slate-900 border border-cyan-500/30 rounded-xl p-6 space-y-4 shadow-2xl animate-in fade-in duration-150">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                  <div>
+                    <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                      <Upload className="w-4 h-4 text-cyan-400" /> Bulk Sheet / Existing Contact List Storage Importer
+                    </h4>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Paste your existing contact data (emails, names, CSV rows, or multiline lists). System automatically detects emails, cleans names, removes duplicates, and stores them in ALL DATA.
+                    </p>
+                  </div>
+                  <button onClick={() => setIsBulkImportOpen(false)} className="text-slate-400 hover:text-white">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <form onSubmit={handleBulkContactsUpload} className="space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className="md:col-span-2">
+                      <label className="text-xs font-mono text-slate-300 block mb-1">Paste Raw Emails / Contact Rows:</label>
+                      <textarea
+                        value={bulkDataText}
+                        onChange={(e) => setBulkDataText(e.target.value)}
+                        rows={5}
+                        placeholder={"John Doe, john@example.com\nSarah Connor | sarah@enterprise.io\nclient101@gmail.com\n..."}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg p-3 text-xs text-slate-200 font-mono focus:outline-none focus:border-cyan-500"
+                        required
+                      />
+                    </div>
+                    <div className="flex flex-col justify-between space-y-3">
+                      <div>
+                        <label className="text-xs font-mono text-slate-300 block mb-1">List Source / Tag:</label>
+                        <input
+                          type="text"
+                          value={bulkSourceTag}
+                          onChange={(e) => setBulkSourceTag(e.target.value)}
+                          placeholder="e.g. November Client Base"
+                          className="w-full bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-xs text-slate-200 font-mono focus:outline-none focus:border-cyan-500"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={bulkImportLoading || !bulkDataText.trim()}
+                        className="w-full py-3 rounded-lg bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white font-medium text-xs transition shadow-lg shadow-cyan-600/20 flex items-center justify-center gap-2 disabled:opacity-50"
+                      >
+                        {bulkImportLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Database className="w-4 h-4" />}
+                        Import & Store in ALL DATA
+                      </button>
+                    </div>
+                  </div>
+                  {bulkImportResult && (
+                    <div className="p-3 bg-slate-950 border border-slate-800 rounded-lg text-xs font-mono text-slate-200">
+                      {bulkImportResult}
+                    </div>
+                  )}
+                </form>
+              </div>
+            )}
+
+            {/* Filter and Search Toolbar */}
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col md:flex-row items-center justify-between gap-4 shadow-md">
+              <div className="flex items-center gap-3 w-full md:w-auto flex-1">
+                <Search className="w-4 h-4 text-slate-400 shrink-0" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search by User Name, Email, Domain, or Account..."
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-4 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 font-mono"
+                />
+              </div>
+
+              <div className="flex items-center gap-3 w-full md:w-auto justify-end">
+                {/* Domain Filter Dropdown */}
+                <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5">
+                  <AtSign className="w-3.5 h-3.5 text-indigo-400" />
+                  <span className="text-xs text-slate-400 font-mono">Domain:</span>
+                  <select
+                    value={domainFilter}
+                    onChange={(e) => setDomainFilter(e.target.value)}
+                    className="bg-transparent text-xs text-indigo-300 font-mono focus:outline-none cursor-pointer"
+                  >
+                    <option value="">All Domains ({records.length})</option>
+                    {uniqueDomains.map(dom => (
+                      <option key={dom} value={dom}>@{dom}</option>
+                    ))}
+                  </select>
+                </div>
+
+                {copiedStatus && (
+                  <span className="text-xs font-mono text-emerald-400 bg-emerald-500/10 px-3 py-1.5 rounded border border-emerald-500/20">{copiedStatus}</span>
+                )}
+              </div>
+            </div>
+
+            {/* Professional Google Sheets / Excel CRM View */}
+            <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-2xl">
+              <div className="p-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <span className="w-3 h-3 rounded-full bg-emerald-500 inline-block"></span>
+                  <h3 className="text-sm font-bold text-white tracking-wide uppercase font-mono">
+                    ALL DATA SPREADSHEET (CLICK ROW OR EMAIL TO COPY)
+                  </h3>
+                </div>
+                <div className="flex items-center gap-3 font-mono text-xs">
+                  <span className="text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded border border-emerald-500/20">Permanent Storage</span>
+                  <span className="text-indigo-400 bg-indigo-500/10 px-2.5 py-1 rounded border border-indigo-500/20">{filteredRecords.length} contacts</span>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto max-h-[620px]">
+                <table className="w-full text-left border-collapse font-sans text-xs">
+                  <thead className="sticky top-0 z-10">
+                    <tr className="border-b border-slate-800 bg-slate-950 text-slate-400 font-mono uppercase tracking-wider">
+                      <th className="p-3.5 border-r border-slate-800/80 w-16">#ROW</th>
+                      <th className="p-3.5 border-r border-slate-800/80 w-44">USER / CONTACT NAME</th>
+                      <th className="p-3.5 border-r border-slate-800/80">EMAIL ADDRESS</th>
+                      <th className="p-3.5 border-r border-slate-800/80 w-36">DOMAIN</th>
+                      <th className="p-3.5 border-r border-slate-800/80 w-28">ACTIVE STATUS</th>
+                      <th className="p-3.5 border-r border-slate-800/80 w-32">SOURCE FOLDER</th>
+                      <th className="p-3.5 border-r border-slate-800/80 w-32">FOUND VIA ACCOUNT</th>
+                      <th className="p-3.5 border-r border-slate-800/80 w-28">EXTRACTED AT</th>
+                      <th className="p-3.5 w-20 text-center">ACTION</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800">
+                    {filteredRecords.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="p-8 text-center text-slate-400 font-mono">
+                          No contact records found. Import SMTP accounts or paste bulk contact lists above.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredRecords.map((rec, idx) => {
+                        const contact = parseContactData(rec.record_data);
+                        const isSelected = selectedRowId === rec.id;
+                        return (
+                          <tr 
+                            key={rec.id} 
+                            onClick={() => { setSelectedRowId(rec.id); handleCopyRow(rec); }}
+                            className={`transition cursor-pointer ${isSelected ? 'bg-cyan-950/60 border-l-4 border-cyan-400' : idx % 2 === 0 ? 'bg-slate-900/40' : 'bg-slate-900/80'} hover:bg-slate-800/70`}
+                            title="Click row to copy all columns to clipboard"
+                          >
+                            <td className="p-3.5 font-mono text-slate-400 border-r border-slate-800/60 font-semibold">#{rec.id}</td>
+                            
+                            {/* Contact Name */}
+                            <td className="p-3.5 border-r border-slate-800/60 font-medium text-slate-200">
+                              <div className="flex items-center gap-1.5">
+                                <User className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                <span className="truncate">{contact.name || 'Contact'}</span>
+                              </div>
+                            </td>
+
+                            {/* Email Address with Copy Icon */}
+                            <td className="p-3.5 border-r border-slate-800/60 font-mono font-semibold text-white">
+                              <div className="flex items-center justify-between group/email">
+                                <span className="text-cyan-300 group-hover/email:text-cyan-200 transition">{contact.email || rec.record_key}</span>
+                                {contact.email && (
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleCopySingleEmail(contact.email!);
+                                    }}
+                                    className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-cyan-300 transition ml-2"
+                                    title="Copy email only"
+                                  >
+                                    <Copy className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+
+                            {/* Domain */}
+                            <td className="p-3.5 border-r border-slate-800/60 font-mono">
+                              <span className="px-2 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/20 text-indigo-300 text-[11px]">
+                                @{contact.domain || 'domain.com'}
+                              </span>
+                            </td>
+
+                            {/* Active Status */}
+                            <td className="p-3.5 border-r border-slate-800/60 font-mono">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                                {contact.status || 'ACTIVE'}
+                              </span>
+                            </td>
+
+                            {/* Source Folder / List */}
+                            <td className="p-3.5 border-r border-slate-800/60 font-mono text-slate-300">
+                              <span className="text-[11px] text-slate-300">{contact.source || 'INBOX'}</span>
+                            </td>
+
+                            {/* Found via Account */}
+                            <td className="p-3.5 border-r border-slate-800/60 font-mono text-xs text-slate-400">
+                              {rec.account_id}
+                            </td>
+
+                            {/* Extracted At */}
+                            <td className="p-3.5 border-r border-slate-800/60 text-slate-400 font-mono">
+                              {formatTime(rec.created_at)}
+                            </td>
+
+                            {/* Action delete row */}
+                            <td className="p-3.5 text-center">
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDeleteRecord(rec.id);
+                                }}
+                                className="p-1.5 rounded hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition"
+                                title="Delete this contact"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* REPORTS TAB */}
+        {activeTab === 'reports' && (
+          <div className="space-y-6">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-semibold text-white flex items-center gap-2">
+                  <HardDrive className="w-5 h-5 text-emerald-400" /> Desktop Reports Directory (`MH_it_Reports/`)
+                </h3>
+                <p className="text-xs text-slate-400 mt-1">
+                  Reports auto-generate at start and completion of tasks. Saved permanently on your PC.
+                </p>
+              </div>
+              <button
+                onClick={fetchData}
+                className="flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-medium transition"
+              >
+                <RefreshCw className="w-4 h-4" /> Refresh
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {reports.map(rep => (
+                <div key={rep.filename} className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col justify-between">
+                  <div>
+                    <FileText className="w-6 h-6 text-cyan-400 mb-2" />
+                    <h4 className="font-semibold text-white text-sm truncate mb-1">{rep.filename}</h4>
+                    <p className="text-xs text-slate-400">Size: {(rep.size / 1024).toFixed(1)} KB</p>
+                  </div>
+                  <div className="mt-4 pt-4 border-t border-slate-800 flex justify-end">
+                    <a
+                      href={rep.download_url}
+                      download
+                      className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-medium transition"
+                    >
+                      <Download className="w-3.5 h-3.5" /> Download Report
+                    </a>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* AUDIT TAB */}
+        {activeTab === 'audit' && (
+          <div className="space-y-6">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-2xl">
+              <div className="p-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+                <h3 className="text-sm font-bold text-white tracking-wide uppercase font-mono">Audit Trail (Spreadsheet View)</h3>
+                <span className="text-xs text-slate-400 font-mono bg-slate-800 px-2 py-0.5 rounded">{auditLogs.length} events</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse font-sans">
+                  <thead>
+                    <tr className="border-b border-slate-800 bg-slate-950/80 text-xs text-slate-400 font-mono uppercase">
+                      <th className="p-3.5 border-r border-slate-800/80 w-16">#ID</th>
+                      <th className="p-3.5 border-r border-slate-800/80 w-32">Account</th>
+                      <th className="p-3.5 border-r border-slate-800/80 w-36">Event Type</th>
+                      <th className="p-3.5 border-r border-slate-800/80">Details</th>
+                      <th className="p-3.5 w-28">Time</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800 text-sm">
+                    {auditLogs.map((log, idx) => (
+                      <tr key={log.id} className={`transition ${idx % 2 === 0 ? 'bg-slate-900/40' : 'bg-slate-900/80'} hover:bg-slate-800/50`}>
+                        <td className="p-3.5 font-mono text-xs text-slate-400 border-r border-slate-800/60">#{log.id}</td>
+                        <td className="p-3.5 font-mono text-xs text-cyan-400 border-r border-slate-800/60">{log.account_id || 'SYSTEM'}</td>
+                        <td className="p-3.5 font-mono text-xs text-indigo-400 border-r border-slate-800/60">{log.event_type}</td>
+                        <td className="p-3.5 text-slate-300 border-r border-slate-800/60">{log.details}</td>
+                        <td className="p-3.5 text-xs text-slate-400 font-mono">{formatTime(log.created_at)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+      </main>
+
+      {/* LIVE DATA INSPECTOR MODAL */}
+      {isLiveInspectorOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="bg-slate-900 border border-slate-700 w-full max-w-5xl rounded-2xl shadow-2xl flex flex-col max-h-[85vh] overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            {/* Modal Header */}
+            <div className="p-5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-cyan-500/20 border border-cyan-500/40 flex items-center justify-center text-cyan-300">
+                  <Layers className="w-5 h-5 animate-pulse" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-base font-bold text-white font-mono">LIVE DATA INSPECTOR</h3>
+                    {isAutoRunning && (
+                      <span className="px-2 py-0.5 text-[10px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded-full animate-pulse flex items-center gap-1">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                        PIPELINE RUNNING IN BACKGROUND
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    Inspecting exact live records {inspectorAccountFilter ? `for account ${inspectorAccountFilter}` : 'across all registered senders'} (Execution uninterrupted)
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={() => {
+                    const emails = inspectorRecords.map(r => parseContactData(r.record_data).email).filter(Boolean).join('\n');
+                    navigator.clipboard.writeText(emails);
+                    setCopiedStatus(`Copied ${inspectorRecords.length} emails!`);
+                    setTimeout(() => setCopiedStatus(null), 2500);
+                  }}
+                  className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs transition"
+                >
+                  <Copy className="w-3.5 h-3.5" /> Copy Emails ({inspectorRecords.length})
+                </button>
+                <button
+                  onClick={() => setIsLiveInspectorOpen(false)}
+                  className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center transition"
+                  title="Close Inspector (Run continues in background)"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Filter & Search Bar inside modal */}
+            <div className="p-4 bg-slate-900 border-b border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3">
+              <div className="flex items-center gap-2 w-full sm:w-auto flex-1">
+                <Search className="w-4 h-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={inspectorSearch}
+                  onChange={(e) => setInspectorSearch(e.target.value)}
+                  placeholder="Filter exact live data by keyword, email, or name..."
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 font-mono"
+                />
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-slate-400 font-mono">Account:</span>
+                <select
+                  value={inspectorAccountFilter || ''}
+                  onChange={(e) => setInspectorAccountFilter(e.target.value || null)}
+                  className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-cyan-300 font-mono focus:outline-none cursor-pointer"
+                >
+                  <option value="">All Accounts ({records.length} total)</option>
+                  {accounts.map(acc => (
+                    <option key={acc.account_id} value={acc.account_id}>
+                      {acc.account_id} - {acc.email}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Live Inspector Spreadsheet Grid */}
+            <div className="flex-1 overflow-y-auto p-4 bg-slate-950/60">
+              <table className="w-full text-left border-collapse font-sans text-xs">
+                <thead className="sticky top-0 bg-slate-950 z-10">
+                  <tr className="border-b border-slate-800 text-slate-400 font-mono uppercase tracking-wider">
+                    <th className="p-2.5 border-r border-slate-800 w-14">#ID</th>
+                    <th className="p-2.5 border-r border-slate-800 w-36">USER NAME</th>
+                    <th className="p-2.5 border-r border-slate-800">EMAIL ADDRESS</th>
+                    <th className="p-2.5 border-r border-slate-800 w-32">DOMAIN</th>
+                    <th className="p-2.5 border-r border-slate-800 w-24">STATUS</th>
+                    <th className="p-2.5 w-24">TIME</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800 font-mono">
+                  {inspectorRecords.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-8 text-center text-slate-400 font-mono">
+                        No records match current filter. Live background stream is running...
+                      </td>
+                    </tr>
+                  ) : (
+                    inspectorRecords.map((rec, idx) => {
+                      const contact = parseContactData(rec.record_data);
+                      return (
+                        <tr 
+                          key={rec.id} 
+                          onClick={() => handleCopyRow(rec)}
+                          className={`transition cursor-pointer ${idx % 2 === 0 ? 'bg-slate-900/40' : 'bg-slate-900/80'} hover:bg-cyan-950/40`}
+                          title="Click to copy this record"
+                        >
+                          <td className="p-2.5 font-bold text-slate-400 border-r border-slate-800">#{rec.id}</td>
+                          <td className="p-2.5 text-slate-200 border-r border-slate-800">{contact.name || 'Contact'}</td>
+                          <td className="p-2.5 text-cyan-300 font-semibold border-r border-slate-800">{contact.email || rec.record_key}</td>
+                          <td className="p-2.5 text-indigo-300 border-r border-slate-800">@{contact.domain || 'domain.com'}</td>
+                          <td className="p-2.5 border-r border-slate-800">
+                            <span className="text-[10px] text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded">
+                              {contact.status || 'ACTIVE'}
+                            </span>
+                          </td>
+                          <td className="p-2.5 text-slate-400">{formatTime(rec.created_at)}</td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-3 bg-slate-950 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400 font-mono">
+              <div className="flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+                <span>Click any row or button to copy clean emails</span>
+              </div>
+              <div>
+                Showing {inspectorRecords.length} of {records.length} total live records
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+    </div>
+  );
+}

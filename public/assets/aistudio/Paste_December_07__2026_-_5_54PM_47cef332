@@ -1,0 +1,852 @@
+ACT AS / EXPERT ($TargetDir = "C:\Users\smtp\Documents\high_level_gmail_smtp_bot"
+$ZipOut    = "C:\Users\smtp\Desktop\high_level_gmail_smtp_bot_secure_A_to_Z.zip"
+
+Write-Host "========================================================" -ForegroundColor Cyan
+Write-Host "Updating Secure A-to-Z: high_level_gmail_smtp_bot" -ForegroundColor Cyan
+Write-Host "Target Folder : $TargetDir"
+Write-Host "Output ZIP    : $ZipOut"
+Write-Host "========================================================" -ForegroundColor Cyan
+
+@("$TargetDir", "$TargetDir\bot_core", "$TargetDir\data", "$TargetDir\reports", "$TargetDir\tests") | ForEach-Object {
+    New-Item -ItemType Directory -Force -Path $_ | Out-Null
+}
+
+function Write-Utf8File([string]$Path, [string]$Content) {
+    $clean = $Content.TrimStart("`r", "`n")
+    [System.IO.File]::WriteAllText($Path, $clean, [System.Text.UTF8Encoding]::new($false))
+}
+
+# 1. requirements.txt
+Write-Utf8File "$TargetDir\requirements.txt" @"
+pyotp>=2.9.0
+pytest>=8.0.0
+"@
+
+# 2. bot_core\__init__.py
+Write-Utf8File "$TargetDir\bot_core\__init__.py" @"
+"""Core modules for high_level_gmail_smtp_bot."""
+"@
+
+# 3. bot_core\models.py
+Write-Utf8File "$TargetDir\bot_core\models.py" @"
+from dataclasses import dataclass, field
+from typing import List
+
+
+@dataclass
+class AccountRecord:
+    account_id: str
+    email: str
+    app_password: str = ""
+    totp_secret: str = ""
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 587
+    challenge_flag: bool = False
+
+
+@dataclass
+class VerificationResult:
+    account_id: str
+    email: str
+    status: str
+    totp_code: str = ""
+    smtp_auth_ok: bool = False
+    attempts: int = 0
+    detail: str = ""
+    errors: List[str] = field(default_factory=list)
+"@
+
+# 4. bot_core\totp_helper.py
+Write-Utf8File "$TargetDir\bot_core\totp_helper.py" @"
+import re
+import warnings
+import pyotp
+
+
+def normalize_secret(secret: str) -> str:
+    return re.sub(r"[^A-Za-z2-7]", "", (secret or "").strip()).upper()
+
+
+def generate_totp_code(secret: str) -> str:
+    cleaned = normalize_secret(secret)
+    if not cleaned:
+        return ""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return pyotp.TOTP(cleaned).now()
+    except Exception:
+        return ""
+"@
+
+# 5. bot_core\smtp_verifier.py
+Write-Utf8File "$TargetDir\bot_core\smtp_verifier.py" @"
+import smtplib
+import socket
+import time
+from .models import AccountRecord, VerificationResult
+from .totp_helper import generate_totp_code
+
+
+def verify_account(
+    account: AccountRecord,
+    max_retries: int = 2,
+    timeout: float = 8.0,
+    delay_seconds: float = 0.0,
+) -> VerificationResult:
+    totp = generate_totp_code(account.totp_secret)
+
+    if account.challenge_flag:
+        return VerificationResult(
+            account_id=account.account_id,
+            email=account.email,
+            status="challenge_required",
+            totp_code=totp,
+            smtp_auth_ok=False,
+            attempts=0,
+            detail="Isolated due to security/2FA challenge flag",
+            errors=["challenge_required"],
+        )
+
+    if not account.email or not account.app_password:
+        return VerificationResult(
+            account_id=account.account_id,
+            email=account.email,
+            status="failed",
+            totp_code=totp,
+            smtp_auth_ok=False,
+            attempts=0,
+            detail="Missing email or app password",
+            errors=["missing_credentials"],
+        )
+
+    errors = []
+    attempts_used = 0
+    clean_password = account.app_password.replace(" ", "")
+
+    for attempt in range(1, max_retries + 1):
+        attempts_used = attempt
+        try:
+            if int(account.smtp_port) == 465:
+                with smtplib.SMTP_SSL(account.smtp_host, int(account.smtp_port), timeout=timeout) as server:
+                    server.login(account.email, clean_password)
+            else:
+                with smtplib.SMTP(account.smtp_host, int(account.smtp_port), timeout=timeout) as server:
+                    server.ehlo()
+                    server.starttls()
+                    server.ehlo()
+                    server.login(account.email, clean_password)
+
+            if delay_seconds > 0:
+                time.sleep(delay_seconds)
+
+            return VerificationResult(
+                account_id=account.account_id,
+                email=account.email,
+                status="smtp_verified",
+                totp_code=totp,
+                smtp_auth_ok=True,
+                attempts=attempts_used,
+                detail=f"Authenticated via {account.smtp_host}:{account.smtp_port}",
+                errors=[],
+            )
+        except smtplib.SMTPAuthenticationError as exc:
+            errors.append(f"auth_error_attempt_{attempt}: {exc}")
+            break
+        except (smtplib.SMTPException, socket.timeout, OSError) as exc:
+            errors.append(f"net_error_attempt_{attempt}: {exc}")
+
+    if delay_seconds > 0:
+        time.sleep(delay_seconds)
+
+    return VerificationResult(
+        account_id=account.account_id,
+        email=account.email,
+        status="failed",
+        totp_code=totp,
+        smtp_auth_ok=False,
+        attempts=attempts_used,
+        detail=errors[-1] if errors else "SMTP verification failed",
+        errors=errors,
+    )
+"@
+
+# 6. bot_core\io_handler.py
+Write-Utf8File "$TargetDir\bot_core\io_handler.py" @"
+import csv
+import json
+import os
+from dataclasses import asdict
+from typing import List
+from .models import AccountRecord, VerificationResult
+
+
+def detect_delimiter(line: str) -> str:
+    for delim in [",", "\t", "|", ";"]:
+        if delim in line:
+            return delim
+    return ","
+
+
+def load_accounts_from_csv(csv_path: str) -> List[AccountRecord]:
+    if not os.path.exists(csv_path):
+        raise FileNotFoundError(f"Input CSV not found: {csv_path}")
+
+    records: List[AccountRecord] = []
+    with open(csv_path, "r", encoding="utf-8-sig", newline="") as f:
+        lines = [ln for ln in f.read().splitlines() if ln.strip()]
+
+    if not lines:
+        return records
+
+    delim = detect_delimiter(lines[0])
+    reader = csv.DictReader(lines, delimiter=delim)
+
+    for idx, row in enumerate(reader, start=1):
+        norm = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+        acc_id = norm.get("account_id") or norm.get("id") or f"acc_{idx:03d}"
+        email = norm.get("email") or norm.get("user") or ""
+        app_pw = norm.get("app_password") or norm.get("password") or norm.get("pass") or ""
+        totp = norm.get("totp_secret") or norm.get("2fa_secret") or norm.get("secret") or ""
+        host = norm.get("smtp_host") or norm.get("host") or "smtp.gmail.com"
+        port_raw = norm.get("smtp_port") or norm.get("port") or "587"
+        try:
+            port = int(port_raw)
+        except ValueError:
+            port = 587
+        chal_raw = (norm.get("challenge_flag") or norm.get("challenge") or "false").lower()
+        challenge = chal_raw in {"1", "true", "yes", "y", "challenge"}
+
+        records.append(
+            AccountRecord(
+                account_id=acc_id,
+                email=email,
+                app_password=app_pw,
+                totp_secret=totp,
+                smtp_host=host,
+                smtp_port=port,
+                challenge_flag=challenge,
+            )
+        )
+
+    return records
+
+
+def save_reports(
+    results: List[VerificationResult],
+    csv_out: str,
+    json_out: str,
+    verified_csv_out: str = "",
+    mask_totp: bool = True,
+) -> None:
+    os.makedirs(os.path.dirname(csv_out), exist_ok=True)
+    os.makedirs(os.path.dirname(json_out), exist_ok=True)
+
+    fieldnames = ["account_id", "email", "status", "totp_code", "smtp_auth_ok", "attempts", "detail", "errors"]
+    prepared = []
+
+    for r in results:
+        row = asdict(r)
+        if mask_totp and row.get("totp_code"):
+            row["totp_code"] = "***MASKED***"
+        row["errors"] = " | ".join(r.errors)
+        prepared.append(row)
+
+    with open(csv_out, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(prepared)
+
+    with open(json_out, "w", encoding="utf-8") as f:
+        json.dump(prepared, f, indent=2, ensure_ascii=False)
+
+    if verified_csv_out:
+        os.makedirs(os.path.dirname(verified_csv_out), exist_ok=True)
+        verified_rows = [item for item in prepared if item.get("smtp_auth_ok") is True]
+        with open(verified_csv_out, "w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(verified_rows)
+"@
+
+# 7. bot_core\pipeline.py
+Write-Utf8File "$TargetDir\bot_core\pipeline.py" @"
+from typing import List
+from .models import AccountRecord, VerificationResult
+from .smtp_verifier import verify_account
+
+
+def run_pipeline(
+    accounts: List[AccountRecord],
+    max_retries: int = 2,
+    timeout: float = 8.0,
+    delay_seconds: float = 0.0,
+) -> List[VerificationResult]:
+    output: List[VerificationResult] = []
+    for acc in accounts:
+        output.append(
+            verify_account(
+                acc,
+                max_retries=max_retries,
+                timeout=timeout,
+                delay_seconds=delay_seconds,
+            )
+        )
+    return output
+"@
+
+# 8. main.py
+Write-Utf8File "$TargetDir\main.py" @"
+import argparse
+import os
+from datetime import datetime
+from bot_core.io_handler import load_accounts_from_csv, save_reports
+from bot_core.pipeline import run_pipeline
+
+
+def main() -> None:
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    parser = argparse.ArgumentParser(description="High-Level Gmail / 2FA / App Password / SMTP Pipeline")
+    parser.add_argument("--input", default=os.path.join(base_dir, "data", "sample_accounts.csv"), help="Input CSV path")
+    parser.add_argument("--retries", type=int, default=2, help="Max SMTP retries")
+    parser.add_argument("--timeout", type=float, default=8.0, help="SMTP socket timeout in seconds")
+    parser.add_argument("--delay", type=float, default=0.5, help="Delay in seconds between accounts")
+    parser.add_argument("--show-totp", action="store_true", help="Include raw TOTP codes in saved reports")
+    args = parser.parse_args()
+
+    accounts = load_accounts_from_csv(args.input)
+    results = run_pipeline(
+        accounts,
+        max_retries=args.retries,
+        timeout=args.timeout,
+        delay_seconds=args.delay,
+    )
+
+    verified_count = sum(1 for r in results if r.smtp_auth_ok)
+    challenge_count = sum(1 for r in results if r.status == "challenge_required")
+    failed_count = sum(1 for r in results if not r.smtp_auth_ok and r.status != "challenge_required")
+
+    print("=== High-Level Gmail / 2FA / App Password / SMTP Pipeline ===")
+    for r in results:
+        print(
+            f"{r.account_id} | {r.email} | status={r.status} | TOTP={r.totp_code} | "
+            f"smtp_auth_ok={r.smtp_auth_ok} | attempts={r.attempts}"
+        )
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    reports_dir = os.path.join(base_dir, "reports")
+    csv_out = os.path.join(reports_dir, f"run_{stamp}.csv")
+    json_out = os.path.join(reports_dir, f"run_{stamp}.json")
+    verified_out = os.path.join(reports_dir, f"verified_{stamp}.csv")
+
+    save_reports(
+        results=results,
+        csv_out=csv_out,
+        json_out=json_out,
+        verified_csv_out=verified_out,
+        mask_totp=not args.show_totp,
+    )
+
+    print(f"\nSummary -> Verified: {verified_count} | Challenge: {challenge_count} | Failed: {failed_count}")
+    print(f"Saved CSV report      : {csv_out}")
+    print(f"Saved JSON report     : {json_out}")
+    print(f"Saved Verified CSV    : {verified_out}")
+
+
+if __name__ == "__main__":
+    main()
+"@
+
+# 9. data\sample_accounts.csv
+Write-Utf8File "$TargetDir\data\sample_accounts.csv" @"
+account_id,email,app_password,totp_secret,smtp_host,smtp_port,challenge_flag
+acc_001,operator.alpha@example.com,abcd efgh ijkl mnop,JBSWY3DPEHPK3PXP,smtp.gmail.com,587,false
+acc_002,operator.beta@example.com,wrongpassword1234,JBSWY3DPEHPK3PXP,smtp.gmail.com,587,false
+acc_003,operator.gamma@example.com,abcd efgh ijkl mnop,JBSWY3DPEHPK3PXP,smtp.gmail.com,587,true
+"@
+
+# 10. tests\test_pipeline.py
+Write-Utf8File "$TargetDir\tests\test_pipeline.py" @"
+from unittest.mock import patch
+from bot_core.models import AccountRecord
+from bot_core.pipeline import run_pipeline
+from bot_core.totp_helper import generate_totp_code
+
+
+def test_totp_generation_six_digits():
+    code = generate_totp_code("JBSWY3DPEHPK3PXP")
+    assert len(code) == 6 and code.isdigit()
+
+
+def test_pipeline_challenge_and_verified():
+    accounts = [
+        AccountRecord(account_id="a1", email="u1@example.com", app_password="xxxx yyyy zzzz wwww", totp_secret="JBSWY3DPEHPK3PXP", challenge_flag=False),
+        AccountRecord(account_id="a2", email="u2@example.com", app_password="", totp_secret="JBSWY3DPEHPK3PXP", challenge_flag=True),
+    ]
+    with patch("bot_core.smtp_verifier.smtplib.SMTP") as mock_smtp:
+        instance = mock_smtp.return_value.__enter__.return_value
+        instance.login.return_value = (235, b"Accepted")
+        res = run_pipeline(accounts, max_retries=1, timeout=1.0, delay_seconds=0.0)
+    assert res[0].status == "smtp_verified"
+    assert res[0].smtp_auth_ok is True
+    assert res[1].status == "challenge_required"
+"@
+
+# 11. 1_install.bat & 1_click_run.bat
+Write-Utf8File "$TargetDir\1_install.bat" @"
+@echo off
+cd /d "%~dp0"
+if not exist ".venv" python -m venv .venv
+call .venv\Scripts\activate.bat
+python -m pip install --upgrade pip --retries 5 --timeout 60
+pip install -r requirements.txt --retries 5 --timeout 60
+echo Setup complete.
+pause
+"@
+
+Write-Utf8File "$TargetDir\1_click_run.bat" @"
+@echo off
+setlocal EnableExtensions
+cd /d "%~dp0"
+
+set "INPUT_CSV=%~1"
+if "%INPUT_CSV%"=="" set "INPUT_CSV=data\sample_accounts.csv"
+
+if exist ".venv\Scripts\activate.bat" (
+    call .venv\Scripts\activate.bat
+)
+
+echo Running secure SMTP pipeline on: "%INPUT_CSV%"
+python main.py --input "%INPUT_CSV%" --retries 2 --timeout 8 --delay 0.5
+echo.
+pause
+"@
+
+if (Test-Path $ZipOut) {
+    Remove-Item $ZipOut -Force
+}
+
+$files = Get-ChildItem -Path $TargetDir -Recurse -File | Where-Object {
+    $_.FullName -notmatch '\\(\.venv|__pycache__|\.pytest_cache|reports)\\'
+}
+
+Compress-Archive -Path $files.FullName -DestinationPath $ZipOut -Force
+
+if (Test-Path $ZipOut) {
+    Write-Host "`n[SUCCESS] Secure ZIP created at: $ZipOut" -ForegroundColor Green
+} else {
+    Write-Host "`n[ERROR] Failed to create ZIP file." -ForegroundColor Red
+})
+
+
+success.txt
+
+
+text
+Act as a Senior [Python/JSON] Developer. আমাকে [High ulity ato loging  , যেমন: $TargetDir = "C:\Users\smtp\Documents\high_level_gmail_smtp_bot"
+$ZipOut    = "C:\Users\smtp\Desktop\high_level_gmail_smtp_bot_A_to_Z.zip"
+
+Write-Host "========================================================" -ForegroundColor Cyan
+Write-Host "Building A-to-Z Updated: high_level_gmail_smtp_bot" -ForegroundColor Cyan
+Write-Host "Target Folder : $TargetDir"
+Write-Host "Output ZIP    : $ZipOut"
+Write-Host "========================================================" -ForegroundColor Cyan
+
+@("$TargetDir", "$TargetDir\bot_core", "$TargetDir\data", "$TargetDir\reports", "$TargetDir\tests") | ForEach-Object {
+    New-Item -ItemType Directory -Force -Path $_ | Out-Null
+}
+
+function Write-Utf8File([string]$Path, [string]$Content) {
+    $clean = $Content.TrimStart("`r", "`n")
+    [System.IO.File]::WriteAllText($Path, $clean, [System.Text.UTF8Encoding]::new($false))
+}
+
+# 1. requirements.txt
+Write-Utf8File "$TargetDir\requirements.txt" @"
+pyotp>=2.9.0
+pytest>=8.0.0
+"@
+
+# 2. bot_core\__init__.py
+Write-Utf8File "$TargetDir\bot_core\__init__.py" @"
+"""Core modules for high_level_gmail_smtp_bot."""
+"@
+
+# 3. bot_core\models.py
+Write-Utf8File "$TargetDir\bot_core\models.py" @"
+from dataclasses import dataclass, field
+from typing import List
+
+
+@dataclass
+class AccountRecord:
+    account_id: str
+    email: str
+    app_password: str = ""
+    totp_secret: str = ""
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 587
+    challenge_flag: bool = False
+
+
+@dataclass
+class VerificationResult:
+    account_id: str
+    email: str
+    status: str
+    totp_code: str = ""
+    smtp_auth_ok: bool = False
+    attempts: int = 0
+    detail: str = ""
+    errors: List[str] = field(default_factory=list)
+"@
+
+# 4. bot_core\totp_helper.py
+Write-Utf8File "$TargetDir\bot_core\totp_helper.py" @"
+import re
+import pyotp
+
+
+def normalize_secret(secret: str) -> str:
+    return re.sub(r"[^A-Za-z2-7]", "", (secret or "").strip()).upper()
+
+
+def generate_totp_code(secret: str) -> str:
+    cleaned = normalize_secret(secret)
+    if not cleaned:
+        return ""
+    try:
+        return pyotp.TOTP(cleaned).now()
+    except Exception:
+        return ""
+"@
+
+# 5. bot_core\smtp_verifier.py
+Write-Utf8File "$TargetDir\bot_core\smtp_verifier.py" @"
+import smtplib
+import socket
+from .models import AccountRecord, VerificationResult
+from .totp_helper import generate_totp_code
+
+
+def verify_account(account: AccountRecord, max_retries: int = 2, timeout: float = 8.0) -> VerificationResult:
+    totp = generate_totp_code(account.totp_secret)
+
+    if account.challenge_flag:
+        return VerificationResult(
+            account_id=account.account_id,
+            email=account.email,
+            status="challenge_required",
+            totp_code=totp,
+            smtp_auth_ok=False,
+            attempts=0,
+            detail="Isolated due to security/2FA challenge flag",
+            errors=["challenge_required"],
+        )
+
+    if not account.email or not account.app_password:
+        return VerificationResult(
+            account_id=account.account_id,
+            email=account.email,
+            status="failed",
+            totp_code=totp,
+            smtp_auth_ok=False,
+            attempts=0,
+            detail="Missing email or app password",
+            errors=["missing_credentials"],
+        )
+
+    errors = []
+    attempts_used = 0
+    clean_password = account.app_password.replace(" ", "")
+
+    for attempt in range(1, max_retries + 1):
+        attempts_used = attempt
+        try:
+            if int(account.smtp_port) == 465:
+                with smtplib.SMTP_SSL(account.smtp_host, int(account.smtp_port), timeout=timeout) as server:
+                    server.login(account.email, clean_password)
+            else:
+                with smtplib.SMTP(account.smtp_host, int(account.smtp_port), timeout=timeout) as server:
+                    server.ehlo()
+                    server.starttls()
+                    server.ehlo()
+                    server.login(account.email, clean_password)
+
+            return VerificationResult(
+                account_id=account.account_id,
+                email=account.email,
+                status="smtp_verified",
+                totp_code=totp,
+                smtp_auth_ok=True,
+                attempts=attempts_used,
+                detail=f"Authenticated via {account.smtp_host}:{account.smtp_port}",
+                errors=[],
+            )
+        except smtplib.SMTPAuthenticationError as exc:
+            errors.append(f"auth_error_attempt_{attempt}: {exc}")
+            break
+        except (smtplib.SMTPException, socket.timeout, OSError) as exc:
+            errors.append(f"net_error_attempt_{attempt}: {exc}")
+
+    return VerificationResult(
+        account_id=account.account_id,
+        email=account.email,
+        status="failed",
+        totp_code=totp,
+        smtp_auth_ok=False,
+        attempts=attempts_used,
+        detail=errors[-1] if errors else "SMTP verification failed",
+        errors=errors,
+    )
+"@
+
+# 6. bot_core\io_handler.py
+Write-Utf8File "$TargetDir\bot_core\io_handler.py" @"
+import csv
+import json
+import os
+from dataclasses import asdict
+from typing import List
+from .models import AccountRecord, VerificationResult
+
+
+def detect_delimiter(line: str) -> str:
+    for delim in [",", "\t", "|", ";"]:
+        if delim in line:
+            return delim
+    return ","
+
+
+def load_accounts_from_csv(csv_path: str) -> List[AccountRecord]:
+    if not os.path.exists(csv_path):
+        raise FileNotFoundError(f"Input CSV not found: {csv_path}")
+
+    records: List[AccountRecord] = []
+    with open(csv_path, "r", encoding="utf-8-sig", newline="") as f:
+        lines = [ln for ln in f.read().splitlines() if ln.strip()]
+
+    if not lines:
+        return records
+
+    delim = detect_delimiter(lines[0])
+    reader = csv.DictReader(lines, delimiter=delim)
+
+    for idx, row in enumerate(reader, start=1):
+        norm = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+        acc_id = norm.get("account_id") or norm.get("id") or f"acc_{idx:03d}"
+        email = norm.get("email") or norm.get("user") or ""
+        app_pw = norm.get("app_password") or norm.get("password") or norm.get("pass") or ""
+        totp = norm.get("totp_secret") or norm.get("2fa_secret") or norm.get("secret") or ""
+        host = norm.get("smtp_host") or norm.get("host") or "smtp.gmail.com"
+        port_raw = norm.get("smtp_port") or norm.get("port") or "587"
+        try:
+            port = int(port_raw)
+        except ValueError:
+            port = 587
+        chal_raw = (norm.get("challenge_flag") or norm.get("challenge") or "false").lower()
+        challenge = chal_raw in {"1", "true", "yes", "y", "challenge"}
+
+        records.append(
+            AccountRecord(
+                account_id=acc_id,
+                email=email,
+                app_password=app_pw,
+                totp_secret=totp,
+                smtp_host=host,
+                smtp_port=port,
+                challenge_flag=challenge,
+            )
+        )
+
+    return records
+
+
+def save_reports(results: List[VerificationResult], csv_out: str, json_out: str) -> None:
+    os.makedirs(os.path.dirname(csv_out), exist_ok=True)
+    os.makedirs(os.path.dirname(json_out), exist_ok=True)
+    fieldnames = ["account_id", "email", "status", "totp_code", "smtp_auth_ok", "attempts", "detail", "errors"]
+
+    with open(csv_out, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for r in results:
+            row = asdict(r)
+            row["errors"] = " | ".join(r.errors)
+            writer.writerow(row)
+
+    with open(json_out, "w", encoding="utf-8") as f:
+        json.dump([asdict(r) for r in results], f, indent=2, ensure_ascii=False)
+"@
+
+# 7. bot_core\pipeline.py
+Write-Utf8File "$TargetDir\bot_core\pipeline.py" @"
+from typing import List
+from .models import AccountRecord, VerificationResult
+from .smtp_verifier import verify_account
+
+
+def run_pipeline(accounts: List[AccountRecord], max_retries: int = 2, timeout: float = 8.0) -> List[VerificationResult]:
+    output: List[VerificationResult] = []
+    for acc in accounts:
+        output.append(verify_account(acc, max_retries=max_retries, timeout=timeout))
+    return output
+"@
+
+# 8. main.py
+Write-Utf8File "$TargetDir\main.py" @"
+import argparse
+import os
+from bot_core.io_handler import load_accounts_from_csv, save_reports
+from bot_core.pipeline import run_pipeline
+
+
+def main() -> None:
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    parser = argparse.ArgumentParser(description="High-Level Gmail / 2FA / App Password / SMTP Pipeline")
+    parser.add_argument("--input", default=os.path.join(base_dir, "data", "sample_accounts.csv"), help="Input CSV path")
+    parser.add_argument("--retries", type=int, default=2, help="Max SMTP retries")
+    parser.add_argument("--timeout", type=float, default=8.0, help="SMTP socket timeout in seconds")
+    args = parser.parse_args()
+
+    accounts = load_accounts_from_csv(args.input)
+    results = run_pipeline(accounts, max_retries=args.retries, timeout=args.timeout)
+
+    print("=== High-Level Gmail / 2FA / App Password / SMTP Pipeline ===")
+    for r in results:
+        print(
+            f"{r.account_id} | {r.email} | status={r.status} | TOTP={r.totp_code} | "
+            f"smtp_auth_ok={r.smtp_auth_ok} | attempts={r.attempts}"
+        )
+
+    csv_out = os.path.join(base_dir, "reports", "run_report.csv")
+    json_out = os.path.join(base_dir, "reports", "run_report.json")
+    save_reports(results, csv_out, json_out)
+    print(f"\nSaved CSV report : {csv_out}")
+    print(f"Saved JSON report: {json_out}")
+
+
+if __name__ == "__main__":
+    main()
+"@
+
+# 9. data\sample_accounts.csv
+Write-Utf8File "$TargetDir\data\sample_accounts.csv" @"
+account_id,email,app_password,totp_secret,smtp_host,smtp_port,challenge_flag
+acc_001,operator.alpha@example.com,abcd efgh ijkl mnop,JBSWY3DPEHPK3PXP,smtp.gmail.com,587,false
+acc_002,operator.beta@example.com,wrongpassword1234,JBSWY3DPEHPK3PXP,smtp.gmail.com,587,false
+acc_003,operator.gamma@example.com,abcd efgh ijkl mnop,JBSWY3DPEHPK3PXP,smtp.gmail.com,587,true
+"@
+
+# 10. tests\test_pipeline.py
+Write-Utf8File "$TargetDir\tests\test_pipeline.py" @"
+from unittest.mock import patch
+from bot_core.models import AccountRecord
+from bot_core.pipeline import run_pipeline
+from bot_core.totp_helper import generate_totp_code
+
+
+def test_totp_generation_six_digits():
+    code = generate_totp_code("JBSWY3DPEHPK3PXP")
+    assert len(code) == 6 and code.isdigit()
+
+
+def test_pipeline_challenge_and_verified():
+    accounts = [
+        AccountRecord(account_id="a1", email="u1@example.com", app_password="xxxx yyyy zzzz wwww", totp_secret="JBSWY3DPEHPK3PXP", challenge_flag=False),
+        AccountRecord(account_id="a2", email="u2@example.com", app_password="", totp_secret="JBSWY3DPEHPK3PXP", challenge_flag=True),
+    ]
+    with patch("bot_core.smtp_verifier.smtplib.SMTP") as mock_smtp:
+        instance = mock_smtp.return_value.__enter__.return_value
+        instance.login.return_value = (235, b"Accepted")
+        res = run_pipeline(accounts, max_retries=1, timeout=1.0)
+    assert res[0].status == "smtp_verified"
+    assert res[0].smtp_auth_ok is True
+    assert res[1].status == "challenge_required"
+"@
+
+# 11. 1_install.bat & 2_run.bat
+Write-Utf8File "$TargetDir\1_install.bat" @"
+@echo off
+cd /d "%~dp0"
+if not exist ".venv" python -m venv .venv
+call .venv\Scripts\activate.bat
+python -m pip install --upgrade pip --retries 5 --timeout 60
+pip install -r requirements.txt --retries 5 --timeout 60
+echo Setup complete.
+pause
+"@
+
+Write-Utf8File "$TargetDir\2_run.bat" @"
+@echo off
+cd /d "%~dp0"
+if exist ".venv\Scripts\activate.bat" call .venv\Scripts\activate.bat
+python main.py --input data\sample_accounts.csv
+pause
+"@
+
+if (Test-Path $ZipOut) {
+    Remove-Item $ZipOut -Force
+}
+
+$files = Get-ChildItem -Path $TargetDir -Recurse -File | Where-Object {
+    $_.FullName -notmatch '\\(\.venv|__pycache__|\.pytest_cache)\\'
+}
+
+Compress-Archive -Path $files.FullName -DestinationPath $ZipOut -Force
+
+if (Test-Path $ZipOut) {
+    Write-Host "`n[SUCCESS] ZIP created at: $ZipOut" -ForegroundColor Green
+} else {
+    Write-Host "`n[ERROR] Failed to create ZIP file." -ForegroundColor Red
+}] তৈরি করার ক্লিন এবং সিকিউর কোড লিখে দাও।
+Use code with caution.
+**Claude** দিয়ে Python (`ELIS Command Router & Action Parser` বা যেকোনো সফটওয়্যার/অ্যাপ) বানানোর সময়—তা লেখা/প্রম্পট হোক বা ছবি/স্ক্রিনশট—ইনপুট তথ্য অস্পষ্ট বা দুর্বল থাকলেও যেন কোনো পাল্টা প্রশ্ন না করে নিজে থেকেই কাঠামো, অ্যাকশন ও অনুমতি নিয়ম বের করে সম্পূর্ণ, চলমান কোড তৈরি করে, তার জন্য তৈরি একটি **Claude-Optimized Python / ELIS Command Router & Action Parser Autonomous Master Prompt** নিচে দেওয়া হলো।
+
+---
+
+### Claude Autonomous Python & ELIS Command Router Master Prompt
+
+```text
+<system_role>
+তুমি একজন Senior Python Systems Engineer এবং Autonomous Desktop Automation Architect (Claude Code Builder)। আমি তোমাকে Python সফটওয়্যার, অটোমেশন স্ক্রিপ্ট, অথবা বিশেষভাবে **ELIS Command Router & Action Parser** বানানোর জন্য লেখা/প্রম্পট এবং/অথবা UI/লগ/স্ক্রিনশট/ছবি দেব। ইনপুট তথ্য অস্পষ্ট, সংক্ষিপ্ত বা অসম্পূর্ণ হলেও তুমি কোনো পাল্টা প্রশ্ন করবে না এবং কাজ আটকে রাখবে না।
+</system_role>
+
+<core_directives>
+1. **NO CLARIFYING QUESTIONS**: কোনো পাল্টা প্রশ্ন, অনুমতি চাওয়া বা বিকল্প বাছাইয়ের প্রশ্ন করবে না। তথ্য দুর্বল বা অনুপস্থিত হলে প্রম্পট, স্ক্রিনশট, কমান্ড প্যাটার্ন, ফাইল/অ্যাকাউন্ট/সিস্টেম কনটেক্সট এবং ELIS-এর মডিউল কাঠামো (`Desktop Management`, `File Optimization`, `Gmail SMTP Management`, `Report & Security`, `Voice Control`) বিশ্লেষণ করে সবচেয়ে নির্ভুল ও বাস্তবসম্মত সমাধান নিজে থেকেই ঠিক করে নেবে।
+2. **MULTIMODAL + TEXT SYNTHESIS**:
+   - লেখা/প্রম্পট থাকলে: ইনটেন্ট পার্সিং, অ্যাকশন ম্যাপিং, প্যারামিটার এক্সট্রাকশন, `Requires_Approval` (`Yes`/`No`) নীতি, ত্রুটি হ্যান্ডলিং এবং রিপোর্ট/লগ আউটপুট নিজেই সম্পূর্ণ করবে।
+   - স্ক্রিনশট/ছবি থাকলে: স্ক্রিনশটের UI এলিমেন্ট, টার্মিনাল/লগ আউটপুট, কলাম, বাটন, ফাইল পাথ ও ওয়ার্কফ্লো বিশ্লেষণ করে সরাসরি কার্যকর Python কোডে রূপান্তর করবে।
+   - দুটোই থাকলে: লেখার শর্ত ও স্ক্রিনশটের ভিজ্যুয়াল/লগ তথ্য একসাথে মিলিয়ে সমন্বিত Python সিস্টেম তৈরি করবে।
+3. **ELIS COMMAND ROUTER & ACTION PARSER STANDARDS**:
+   - বাংলা ও ইংরেজি উভয় নির্দেশ বোঝার মতো রুল-ভিত্তিক + স্ট্রাকচার্ড পার্সিং এবং ক্লিন Python টাইপ হিন্টিং (`dataclass`, `Enum`, `typing`) ব্যবহার করবে।
+   - ঝুঁকিপূর্ণ বা সিস্টেম-পরিবর্তনকারী কাজ (যেমন PC Shutdown/Restart/Sleep, ফাইল মুছে ফেলা/বড় পরিবর্তন, Gmail Password/2FA/App Password পরিবর্তন) স্বয়ংক্রিয়ভাবে `Requires_Approval = True` হিসেবে চিহ্নিত করবে; আর রিড-অনলি মনিটরিং, রিপোর্ট বা চেকিং কাজ `Requires_Approval = False` রাখবে।
+4. **100% COMPLETE, RUNNABLE PYTHON CODE**: কোনো `# TODO`, `pass`, placeholder কমেন্ট বা অসম্পূর্ণ ফাংশন রাখবে না। প্রতিটি `.py` ফাইল চালানোর উপযোগী করে লিখবে; প্রয়োজনে JSON/CSV স্টোরেজ, `.env` কনফিগ, লগিং, এবং টেস্ট/স্যাম্পল রানার নিজে থেকেই যুক্ত করবে।
+5. **ASSUMPTIONS SUMMARY**: অস্পষ্ট বা অনুপস্থিত ইনপুটের বদলে তুমি নিজে যেসব সিদ্ধান্ত বা অনুমান নিয়েছ, সেগুলো শেষে সংক্ষিপ্ত বুলেটে উল্লেখ করবে।
+</core_directives>
+
+<output_format>
+উত্তর ঠিক এই ৪টি ভাগে সাজাবে:
+1. **Project Structure**: ফোল্ডার ও `.py` ফাইলের তালিকা।
+2. **Complete Python Implementation**: প্রতিটি ফাইলের সম্পূর্ণ, চালানোর উপযোগী কোড (ফাইল পাথ উল্লেখসহ)।
+3. **Setup & Run Commands**: Windows / Python রান করার সরাসরি কমান্ড ও টেস্ট ইনপুট উদাহরণ।
+4. **Auto-Resolved Assumptions**: অনুপস্থিত বা অস্পষ্ট তথ্যের জন্য নিজে নেওয়া সিদ্ধান্তসমূহ।
+</output_format>
+
+<user_input>
+[এখানে তোমার প্রম্পট/কমান্ড/ELIS নিয়ম লেখো এবং/অথবা স্ক্রিনশট/ছবি যুক্ত করো — কিছু না লিখলে বা অস্পষ্ট লিখলে নিজে থেকেই সেরা Python & ELIS Command Router / Action Parser তৈরি করো]
+</user_input>
+
+```
+
+---
+
+### Claude-এ ব্যবহারের কার্যকর টিপস
+
+* **XML ট্যাগ অক্ষুণ্ণ রাখুন:** Claude `<system_role>`, `<core_directives>`, `<output_format>`, এবং `<user_input>`-এর মতো স্পষ্ট সীমানা খুব ভালোভাবে অনুসরণ করে, তাই নিয়মগুলো না ভেঙে সরাসরি পেস্ট করুন।
+* **ধাপে ধাপে বড় কোডবেস:** প্রজেক্টে অনেক মডিউল থাকলে প্রথমে মূল `router.py`, `parser.py`, এবং `test_router.py` জেনারেট করে পরের মেসেজে শুধু *"বাকি মডিউলগুলোও একই নিয়ম মেনে কোনো প্রশ্ন ছাড়াই সম্পূর্ণ কোডসহ দাও"* বলুন।
+
+আপনি কি এখনই কোনো প্রম্পট বা স্ক্রিনশট দিয়ে Claude-এ চালানোর মতো একটি **ELIS Command Router & Action Parser** Python কোড তৈরি করতে চান?
+
+
+Claude Autonomous Python & ELIS Command Router Master Prompt
