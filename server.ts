@@ -1,5 +1,6 @@
-import 'dotenv/config';
+﻿import 'dotenv/config';
 import express from 'express';
+import cors from 'cors';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
@@ -228,7 +229,6 @@ export async function createBackendServer(options: BackendBootOptions = {}) {
   }
 
   const app = express();
-import cors from 'cors';
 
 const allowedOrigins = [
   'https://m-it-pbck.vercel.app',
@@ -702,7 +702,7 @@ app.options('*', cors());
     }
   });
 
-  // Shared Worker Worksheet — MH.it Bulk SMTP Checker, IMAP/Text Extractor & Desktop Reports
+  // Shared Worker Worksheet â€” MH.it Bulk SMTP Checker, IMAP/Text Extractor & Desktop Reports
   app.post('/api/sheets/public/:id/mh-it/smtp-check-stream', async (req, res) => {
     const token = extractBearerToken(req);
     const meta = resolveSheetTokenMeta(token, req.params.id);
@@ -1092,7 +1092,7 @@ app.options('*', cors());
       addHistoryLog({
         category: 'security',
         action: 'Master Admin Updated Dashboard Theme & Branding',
-        detail: `Theme: ${state.branding.themeId} · Custom Photo: ${state.branding.backgroundImage ? 'Set' : 'None'} · ApplyToSheets=${state.branding.applyToSharedSheets}`,
+        detail: `Theme: ${state.branding.themeId} Â· Custom Photo: ${state.branding.backgroundImage ? 'Set' : 'None'} Â· ApplyToSheets=${state.branding.applyToSharedSheets}`,
         status: 'success',
       });
 
@@ -1462,9 +1462,9 @@ app.options('*', cors());
         const approval = addPendingApproval({
           actionType: 'file_organize',
           title: 'Organize Workspace Root Files by Type',
-          titleBn: 'ধরন অনুযায়ী ওয়ার্কস্পেস ফাইল সাজানো (Backup সহ)',
+          titleBn: 'à¦§à¦°à¦¨ à¦…à¦¨à§à¦¯à¦¾à§Ÿà§€ à¦“à§Ÿà¦¾à¦°à§à¦•à¦¸à§à¦ªà§‡à¦¸ à¦«à¦¾à¦‡à¦² à¦¸à¦¾à¦œà¦¾à¦¨à§‹ (Backup à¦¸à¦¹)',
           description: 'Creates an automatic snapshot backup, then sorts root files into Data_CSV, Documents, Archives, and Logs_Temp.',
-          descriptionBn: 'পরিবর্তনের আগে স্বয়ংক্রিয় ব্যাকআপ নিয়ে রুট ফোল্ডারের ফাইলগুলো আলাদা ফোল্ডারে সাজাবে।',
+          descriptionBn: 'à¦ªà¦°à¦¿à¦¬à¦°à§à¦¤à¦¨à§‡à¦° à¦†à¦—à§‡ à¦¸à§à¦¬à§Ÿà¦‚à¦•à§à¦°à¦¿à§Ÿ à¦¬à§à¦¯à¦¾à¦•à¦†à¦ª à¦¨à¦¿à§Ÿà§‡ à¦°à§à¦Ÿ à¦«à§‹à¦²à§à¦¡à¦¾à¦°à§‡à¦° à¦«à¦¾à¦‡à¦²à¦—à§à¦²à§‹ à¦†à¦²à¦¾à¦¦à¦¾ à¦«à§‹à¦²à§à¦¡à¦¾à¦°à§‡ à¦¸à¦¾à¦œà¦¾à¦¬à§‡à¥¤',
           risk: 'low',
           payload: { mode: 'organize' },
           backupRequired: true,
@@ -1483,10 +1483,10 @@ app.options('*', cors());
           ? `Remove ${paths.length} Duplicate File(s)`
           : `Delete ${paths.length} Selected/Temp File(s)`,
         titleBn: isDup
-          ? `${paths.length}টি ডুপ্লিকেট ফাইল মুছে ফেলা (Backup সহ)`
-          : `${paths.length}টি নির্বাচিত/অপ্রয়োজনীয় ফাইল মুছে ফেলা (Backup সহ)`,
+          ? `${paths.length}à¦Ÿà¦¿ à¦¡à§à¦ªà§à¦²à¦¿à¦•à§‡à¦Ÿ à¦«à¦¾à¦‡à¦² à¦®à§à¦›à§‡ à¦«à§‡à¦²à¦¾ (Backup à¦¸à¦¹)`
+          : `${paths.length}à¦Ÿà¦¿ à¦¨à¦¿à¦°à§à¦¬à¦¾à¦šà¦¿à¦¤/à¦…à¦ªà§à¦°à§Ÿà§‹à¦œà¦¨à§€à§Ÿ à¦«à¦¾à¦‡à¦² à¦®à§à¦›à§‡ à¦«à§‡à¦²à¦¾ (Backup à¦¸à¦¹)`,
         description: `Target files: ${paths.join(', ')}. An automatic backup will be saved before removal.`,
-        descriptionBn: `টার্গেট ফাইল: ${paths.join(', ')}। মুছে ফেলার আগে স্বয়ংক্রিয় ব্যাকআপ রাখা হবে।`,
+        descriptionBn: `à¦Ÿà¦¾à¦°à§à¦—à§‡à¦Ÿ à¦«à¦¾à¦‡à¦²: ${paths.join(', ')}à¥¤ à¦®à§à¦›à§‡ à¦«à§‡à¦²à¦¾à¦° à¦†à¦—à§‡ à¦¸à§à¦¬à§Ÿà¦‚à¦•à§à¦°à¦¿à§Ÿ à¦¬à§à¦¯à¦¾à¦•à¦†à¦ª à¦°à¦¾à¦–à¦¾ à¦¹à¦¬à§‡à¥¤`,
         risk: 'medium',
         payload: { paths },
         backupRequired: true,
@@ -1521,7 +1521,7 @@ app.options('*', cors());
       addHistoryLog({
         category: 'smtp',
         action: `SMTP Port Probe: ${host}`,
-        detail: results.map((r) => `${r.port}:${r.reachable ? 'OPEN' : 'BLOCKED'}(${r.latencyMs}ms)`).join(' · '),
+        detail: results.map((r) => `${r.port}:${r.reachable ? 'OPEN' : 'BLOCKED'}(${r.latencyMs}ms)`).join(' Â· '),
         status: results.some((r) => r.reachable) ? 'success' : 'warning',
       });
       res.json({ host, results });
@@ -1638,7 +1638,7 @@ app.options('*', cors());
       addHistoryLog({
         category: 'smtp',
         action: `Cleaned SMTP CSV: ${relPath}`,
-        detail: `Removed ${removedCount} duplicate/invalid row(s) · Auto-backup ${backup.id}`,
+        detail: `Removed ${removedCount} duplicate/invalid row(s) Â· Auto-backup ${backup.id}`,
         status: 'success',
       });
 
@@ -2081,7 +2081,7 @@ app.options('*', cors());
     }
   });
 
-  // MH.it Enterprise Data Vault Routes (/api/vault/* — isolated from /api/accounts)
+  // MH.it Enterprise Data Vault Routes (/api/vault/* â€” isolated from /api/accounts)
   app.get('/api/vault/stats', requireTabAccess('smtp'), (_req, res) => {
     try {
       res.json(getDataVaultStats());
@@ -2392,7 +2392,7 @@ app.options('*', cors());
       addHistoryLog({
         category: 'security',
         action: `Added Account to Security Roster: ${email}`,
-        detail: `Label: ${profile.label} · 2FA: ${profile.twoFactorStatus}`,
+        detail: `Label: ${profile.label} Â· 2FA: ${profile.twoFactorStatus}`,
         status: 'success',
       });
 
@@ -2702,7 +2702,7 @@ app.options('*', cors());
       addHistoryLog({
         category: 'security',
         action: `Updated Account Security Status: ${current.email}`,
-        detail: `2FA: ${current.twoFactorStatus} · App Password Verified: ${Boolean(
+        detail: `2FA: ${current.twoFactorStatus} Â· App Password Verified: ${Boolean(
           current.appPasswordVerified
         )}`,
         status: 'success',
@@ -3063,7 +3063,7 @@ app.options('*', cors());
       addHistoryLog({
         category: 'security',
         action: `Opened Google Security Action: ${actionLabel}`,
-        detail: `${email ? email + ' · ' : ''}${
+        detail: `${email ? email + ' Â· ' : ''}${
           bridgeRes.ok ? 'Launched via local Windows Bridge' : 'Opened in browser tab (Windows Bridge offline)'
         }`,
         status: 'success',
@@ -3120,7 +3120,7 @@ app.options('*', cors());
       recordWorkerAuditAction(
         req.auth,
         'Recorded Client Payment',
-        `${result.sale.clientName} · Remaining Due: ${result.sale.dueAmount}`
+        `${result.sale.clientName} Â· Remaining Due: ${result.sale.dueAmount}`
       );
       res.json(result);
     } catch (err) {
@@ -3297,7 +3297,7 @@ app.options('*', cors());
         const report = addReport({
           type: 'system_health',
           title: `PC System Health (${sys.hostname})`,
-          summary: `CPU ${sys.cpuUsageEstimatePercent}% · RAM ${sys.memory.usedPercent}% · Disk ${sys.disk.usedPercent}%`,
+          summary: `CPU ${sys.cpuUsageEstimatePercent}% Â· RAM ${sys.memory.usedPercent}% Â· Disk ${sys.disk.usedPercent}%`,
           metrics: [
             { label: 'CPU Load', value: `${sys.cpuUsageEstimatePercent}%` },
             { label: 'RAM Used', value: `${sys.memory.usedPercent}%` },
@@ -3324,7 +3324,7 @@ app.options('*', cors());
       const report = addReport({
         type: 'file_optimization',
         title: 'File Optimization & Duplicate Audit',
-        summary: `${scan.totalFiles} files scanned · ${scan.duplicateGroups.length} duplicate group(s) · ${scan.unnecessaryFiles.length} temp/log files`,
+        summary: `${scan.totalFiles} files scanned Â· ${scan.duplicateGroups.length} duplicate group(s) Â· ${scan.unnecessaryFiles.length} temp/log files`,
         metrics: [
           { label: 'Total Files', value: String(scan.totalFiles) },
           { label: 'Duplicate Groups', value: String(scan.duplicateGroups.length) },
